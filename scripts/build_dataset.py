@@ -18,7 +18,7 @@ import torch
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/ur5e/ur5e.urdf")
+URDF_PATH = os.path.join(base_dir, "kuka_iiwa_14_mujoco_utils/kuka/iiwa14.urdf")
 os.chdir(os.path.dirname(URDF_PATH))  # <-- Add this line
 #URDF_PATH = r"C:\Users\chris\Desktop\Test\ur5e.urdf"
 TRAINING_SET_SIZE = 2_000_000
@@ -41,7 +41,7 @@ def patch_urdf_mesh_paths(urdf_path: str) -> str:
 
     patched_urdf = re.sub(r'<mesh filename="([^"]+)"', replace_mesh_path, urdf_str)
 
-    patched_path = os.path.join(urdf_dir, "patched_ur5e.urdf")
+    patched_path = os.path.join(urdf_dir, "patched_iiwa14.urdf")
     with open(patched_path, "w") as f:
         f.write(patched_urdf)
 
@@ -178,18 +178,19 @@ if __name__ == "__main__":
     # Prepare robot
     patched_urdf_path = patch_urdf_mesh_paths(URDF_PATH)
     robot = Robot(
-        name="ur5e_custom",
+        name="kuka_custom",
         urdf_filepath=patched_urdf_path,
-        active_joints=[
-            "shoulder_pan_joint",
-            "shoulder_lift_joint",
-            "elbow_joint",
-            "wrist_1_joint",
-            "wrist_2_joint",
-            "wrist_3_joint",
-        ],
-        base_link="base_link",
-        end_effector_link_name="wrist_3_link",
+        active_joints = [
+            "iiwa_joint_1",
+            "iiwa_joint_2",
+            "iiwa_joint_3",
+            "iiwa_joint_4",
+            "iiwa_joint_5",
+            "iiwa_joint_6",
+            "iiwa_joint_7"
+            ],
+        base_link="iiwa_link_0",
+        end_effector_link_name="iiwa_link_ee",
         ignored_collision_pairs=[],
         collision_capsules_by_link=None,
     )
