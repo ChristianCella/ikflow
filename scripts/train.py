@@ -20,11 +20,11 @@ from ikflow.training.training_utils import get_checkpoint_dir
 from ikflow.utils import boolean_string, non_private_dict, get_wandb_project
 
 # === USER CONFIGURATION ===
-ROBOT_NAME            = "ur5e_custom"
+ROBOT_NAME            = "kuka_custom"
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/ur5e/patched_ur5e.urdf")
+URDF_PATH = os.path.join(base_dir, "kuka_iiwa_14_mujoco_utils/kuka/patched_iiwa14.urdf")
 DISABLE_WANDB         = True
 
 # Model hyperparameters
@@ -66,15 +66,20 @@ seed_everything(SEED, workers=True)
 
 # --- Robot setup ---
 active_joints = [
-    "shoulder_pan_joint","shoulder_lift_joint","elbow_joint",
-    "wrist_1_joint","wrist_2_joint","wrist_3_joint"
-]
+            "iiwa_joint_1",
+            "iiwa_joint_2",
+            "iiwa_joint_3",
+            "iiwa_joint_4",
+            "iiwa_joint_5",
+            "iiwa_joint_6",
+            "iiwa_joint_7"
+            ]
 robot = Robot(
     name=ROBOT_NAME,
     urdf_filepath=URDF_PATH,
     active_joints=active_joints,
-    base_link="base_link",
-    end_effector_link_name="wrist_3_link",
+    base_link="iiwa_link_0",
+    end_effector_link_name="iiwa_link_ee", # Already training wrt the end effector
     ignored_collision_pairs=[],
     collision_capsules_by_link=None,
 )
