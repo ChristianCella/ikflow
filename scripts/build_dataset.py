@@ -17,7 +17,7 @@ import torch
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "GoFa_utils_mujoco/GoFa5/GoFa5.urdf")
+URDF_PATH = os.path.join(base_dir, "GoFa_utils_mujoco/GoFa12/GoFa12.urdf")
 os.chdir(os.path.dirname(URDF_PATH))
 TRAINING_SET_SIZE = 2_000_000
 TEST_SET_SIZE = 15_000
@@ -82,7 +82,7 @@ def patch_urdf_mesh_paths(urdf_path: str) -> str:
             missing += 1
             print(f"[warn] Mesh not found: {fn}")
 
-    patched_path = os.path.join(urdf_dir, "patched_GoFa5.urdf")
+    patched_path = os.path.join(urdf_dir, "patched_GoFa12.urdf")
     tree.write(patched_path, encoding="utf-8", xml_declaration=True)
     print(f"[INFO] Patched URDF written to: {patched_path}  (updated={updated}, missing={missing})")
     return patched_path
@@ -264,7 +264,7 @@ if __name__ == "__main__":
 
     # 2) Build Robot with EMPTY ignore list (we'll add ignores after Klampt loads)
     robot = Robot(
-        name="GoFa5_custom",                    # your logical name (Klampt may use a different internal name)
+        name="GoFa12_custom",                    # your logical name (Klampt may use a different internal name)
         urdf_filepath=patched_urdf_path,
         active_joints=["joint_1","joint_2","joint_3","joint_4","joint_5","joint_6"],
         base_link="base_link",

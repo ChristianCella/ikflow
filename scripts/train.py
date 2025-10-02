@@ -20,11 +20,11 @@ from ikflow.training.training_utils import get_checkpoint_dir
 from ikflow.utils import boolean_string, non_private_dict, get_wandb_project\
 
 # === USER CONFIGURATION ===
-ROBOT_NAME            = "GoFa5_custom"
+ROBOT_NAME            = "GoFa12_custom"
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "GoFa_utils_mujoco/GoFa5/patched_GoFa5.urdf")
+URDF_PATH = os.path.join(base_dir, "GoFa_utils_mujoco/GoFa12/patched_GoFa12.urdf")
 DISABLE_WANDB         = True
 
 # Model hyperparameters
