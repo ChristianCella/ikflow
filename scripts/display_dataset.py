@@ -5,7 +5,7 @@ from ikflow.config import DATASET_DIR, ALL_DATASET_TAGS, DATASET_TAG_NON_SELF_CO
 from ikflow.utils import get_dataset_filepaths
 
 # Point this at your specific dataset folder name:
-dataset_name = "ur5e_custom_non-self-colliding"
+dataset_name = "GoFa5_custom_non-self-colliding"
 base = os.path.join(DATASET_DIR, dataset_name)
 
 # Figure out exactly where torch saved things (handles the __tag0=… suffix)

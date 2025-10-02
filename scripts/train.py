@@ -17,14 +17,14 @@ from ikflow.ikflow_solver import IKFlowSolver
 from ikflow.training.lt_model import IkfLitModel
 from ikflow.training.lt_data import IkfLitDataset
 from ikflow.training.training_utils import get_checkpoint_dir
-from ikflow.utils import boolean_string, non_private_dict, get_wandb_project
+from ikflow.utils import boolean_string, non_private_dict, get_wandb_project\
 
 # === USER CONFIGURATION ===
-ROBOT_NAME            = "ur5e_custom"
+ROBOT_NAME            = "GoFa5_custom"
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/ur5e/patched_ur5e.urdf")
+URDF_PATH = os.path.join(base_dir, "GoFa_utils_mujoco/GoFa5/patched_GoFa5.urdf")
 DISABLE_WANDB         = True
 
 # Model hyperparameters
@@ -66,15 +66,14 @@ seed_everything(SEED, workers=True)
 
 # --- Robot setup ---
 active_joints = [
-    "shoulder_pan_joint","shoulder_lift_joint","elbow_joint",
-    "wrist_1_joint","wrist_2_joint","wrist_3_joint"
+    "joint_1","joint_2","joint_3","joint_4", "joint_5", "joint_6"
 ]
 robot = Robot(
     name=ROBOT_NAME,
     urdf_filepath=URDF_PATH,
     active_joints=active_joints,
     base_link="base_link",
-    end_effector_link_name="wrist_3_link",
+    end_effector_link_name="tool0",
     ignored_collision_pairs=[],
     collision_capsules_by_link=None,
 )
@@ -145,7 +144,7 @@ model = IkfLitModel(
 ckpt_dir = get_checkpoint_dir(ROBOT_NAME)
 checkpoint_callback = ModelCheckpoint(
     dirpath                 = ckpt_dir,
-    every_n_epochs          = 25,
+    every_n_epochs          = 10,
     save_on_train_epoch_end = True,
     save_top_k              = -1,
     filename                = "weights-{epoch}",
