@@ -1,0 +1,40 @@
+Dataset info
+  robot:             gofa5_custom
+  dataset_directory: C:\Users\chris\OneDrive - Politecnico di Milano\Politecnico di Milano\PhD - dottorato\GitHub repositories Lenovo\Anypath_demo\ikflow\venv_ik\lib\site-packages\ikflow\datasets\gofa5_custom
+  training_set_size: 2000000
+  test_set_size:     15000
+
+
+		min,	max,	mean,	std  - for 'samples_tr'
+  col_0:	-3.1372	3.1372	-0.0007	1.8105
+  col_1:	-3.1372	3.1372	-0.0013	1.8113
+  col_2:	-3.9226	1.4792	-1.2222	1.5582
+  col_3:	-3.1372	3.1372	0.0005	1.8104
+  col_4:	-3.1372	3.1372	-0.0014	1.8105
+  col_5:	-4.708	4.708	0.0011	2.7178
+
+		min,	max,	mean,	std  - for 'poses_tr'
+  col_0:	-1.0518	1.0526	-0.0001	0.3599
+  col_1:	-1.0542	1.0501	0.0001	0.3607
+  col_2:	-0.7901	1.3202	0.2659	0.5049
+  col_3:	-0.0016	1.0	0.42	0.2709
+  col_4:	-1.0	1.0	0.0005	0.5002
+  col_5:	-1.0	0.9999	0.0003	0.4996
+  col_6:	-1.0	1.0	0.0007	0.5005
+
+		min,	max,	mean,	std  - for 'samples_te'
+  col_0:	-3.1367	3.1372	0.0113	1.8185
+  col_1:	-3.1365	3.1364	-0.0029	1.8171
+  col_2:	-3.9224	1.4789	-1.2362	1.5595
+  col_3:	-3.1371	3.1368	0.01	1.8099
+  col_4:	-3.136	3.1369	-0.0274	1.8055
+  col_5:	-4.7075	4.7077	0.0266	2.734
+
+		min,	max,	mean,	std  - for 'poses_te'
+  col_0:	-1.0125	1.0438	0.0062	0.3621
+  col_1:	-1.0327	1.0442	-0.0004	0.3587
+  col_2:	-0.7869	1.3169	0.2565	0.5047
+  col_3:	-0.0015	0.9981	0.4202	0.2702
+  col_4:	-0.9977	0.9971	0.0029	0.5003
+  col_5:	-0.9993	0.9997	0.0048	0.4991
+  col_6:	-0.9991	0.9975	0.0021	0.501

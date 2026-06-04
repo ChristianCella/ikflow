@@ -1,200 +1,363 @@
-#!/usr/bin/env python3
 import sys, os
-# make sure to import the installed ikflow, not any local folder named "ikflow"
-sys.path.pop(0)
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+from typing import Tuple, Dict
+from time import time
+
+from jrl.robots import Fetch
+from jrl.config import DEVICE
+import wandb
+import numpy as np
 import torch
-from pathlib import Path
-from jrl.robots import Robot
+from pytorch_lightning.core.module import LightningModule
 
+
+from ikflow.training.training_utils import get_softflow_noise
+from ikflow.config import SIGMOID_SCALING_ABS_MAX
+from ikflow.ikflow_solver import IKFlowSolver, draw_latent
 from ikflow.model import IkflowModelParameters
-from ikflow.ikflow_solver import IKFlowSolver
-from ikflow.training.lt_model import IkfLitModel
-from ikflow.training.lt_data import IkfLitDataset
-from ikflow.config import DATASET_TAG_NON_SELF_COLLIDING, DATASET_DIR
-from ikflow.utils import get_dataset_filepaths
+from ikflow.utils import grad_stats
+from ikflow.evaluation_utils import evaluate_solutions
+from ikflow.thirdparty.ranger import RangerVA  # from ranger913A.py
+
+zeros_noise_scale = 0.0001
+
+# TODO: the pose for Fetch doesn't look right
+ROBOT_TARGET_POSE_POINTS_FOR_PLOTTING = {Fetch.name: [np.array([0, 1.5707, 0, 0, 0, 3.141592, 0])]}
+
+_IK_SOLUTION_TABLE_COLUMNS = ["global_step", "target_pose", "solution", "realized_pose", "error", "joint_types"]
+ik_solution_table = wandb.Table(data=[], columns=_IK_SOLUTION_TABLE_COLUMNS)
 
 
-def main():
-    # ─── 0) Device ─────────────────────────────────────────────────────────
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"\nUsing device: {device}\n")
+class IkfLitModel(LightningModule):
+    def __init__(
+        self,
+        ik_solver: IKFlowSolver,
+        base_hparams: IkflowModelParameters,
+        learning_rate: float,
+        checkpoint_every: int,
+        gamma: float = 0.975,
+        samples_per_pose: int = 100,
+        log_every: int = 1e10,
+        gradient_clip: float = float("inf"),
+        lambd: float = 1,
+        step_lr_every: int = int(int(2.5 * 1e6) / 64),  # #batches to see 2.5million datapoints w/ batch size=64
+        weight_decay: float = 1.8e-05,
+        optimizer_name: str = "ranger",
+        sigmoid_on_output: bool = False,
+    ):
+        # `learning_rate`, `gamma`, `samples_per_pose`, etc. saved to self.hparams
 
-    # ─── 1) Instantiate your UR5e ───────────────────────────────────────────
-    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
-    URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/ur5e/patched_ur5e.urdf")
-    robot = Robot(
-        name="ur5e_custom",
-        urdf_filepath=URDF_PATH,
-        active_joints=[
-            "shoulder_pan_joint","shoulder_lift_joint","elbow_joint",
-            "wrist_1_joint","wrist_2_joint","wrist_3_joint",
-        ],
-        base_link="base_link",
-        end_effector_link_name="wrist_3_link",
-        ignored_collision_pairs=[],
-        collision_capsules_by_link=None,
-    )
-    print(f"Loaded robot '{robot.name}' (DOF={robot.ndof})\n")
+        super().__init__()
 
-    # ─── 2) Recreate your training hyper-parameters exactly ─────────────────
-    h = IkflowModelParameters()
-    h.coupling_layer         = "glow"
-    h.nb_nodes               = 6
-    h.dim_latent_space       = 8
-    h.coeff_fn_config        = 3
-    h.coeff_fn_internal_size = 1024
-    h.rnvp_clamp             = 2.5
-    h.softflow_enabled       = True
-    h.softflow_noise_scale   = 0.001
-    h.y_noise_scale          = 1e-7
-    h.zeros_noise_scale      = 1e-3
-    h.sigmoid_on_output      = False
+        self.ik_solver = ik_solver
+        self.nn_model = ik_solver.nn_model
+        self.nn_model.to(DEVICE)
+        self.base_hparams = base_hparams
+        self.ndof = self.ik_solver.robot.ndof
+        self.dim_tot = self.base_hparams.dim_latent_space
+        self.checkpoint_every = checkpoint_every
+        self.log_every = log_every
 
-    # ─── 3) Build an empty IKFlow solver ─────────────────────────────────
-    solver = IKFlowSolver(h, robot)
+        self.save_hyperparameters(ignore=["ik_solver"])
 
-    # ─── 4) Load dataset means/stds and hard-wire them ────────────────────
-    # include tag suffix to match actual folder name
-    suffix = f"_{DATASET_TAG_NON_SELF_COLLIDING}"
-    ddir = os.path.join(DATASET_DIR, f"{robot.name}{suffix}")
-    samples_fp, poses_fp, *_ = get_dataset_filepaths(
-        ddir, [DATASET_TAG_NON_SELF_COLLIDING]
-    )
-    print("Loading training set from:\n ", samples_fp, "\n ", poses_fp)
-    samples_tr = torch.load(samples_fp).float().to(device)
-    poses_tr   = torch.load(poses_fp).float().to(device)
+        # The Ranger optimizer is incompatable with pytorch's calling method so we need to manually call the
+        # optimization steps (also need to call .step() on the learning rate scheduler)
+        if self.hparams.optimizer_name == "ranger":
+            # Important: This property activates manual optimization.
+            self.automatic_optimization = False
 
-    # compute joint‐space normalization
-    x_mean = samples_tr.mean(dim=0)
-    x_std  = samples_tr.std(dim=0)
+        self._validation_step_outputs = []
 
-    # poses stored as (x,y,z, qx,qy,qz,qw) → reorder → (x,y,z,qw,qx,qy,qz)
-    reorder = torch.tensor([0,1,2,6,3,4,5], device=device)
-    poses_re = poses_tr[:, reorder]
-    y_mean = poses_re.mean(dim=0)
-    y_std  = poses_re.std(dim=0)
+    def configure_optimizers(self):
+        """Configure the optimizer and learning rate scheduler"""
+        if self.hparams.optimizer_name == "adadelta":
+            optimizer = torch.optim.Adadelta(
+                self.nn_model.parameters(), lr=self.hparams.learning_rate, weight_decay=self.hparams.weight_decay
+            )
+        elif self.hparams.optimizer_name == "ranger":
+            optimizer = RangerVA(
+                self.nn_model.parameters(),
+                lr=self.hparams.learning_rate,
+                betas=(0.95, 0.999),
+                eps=1e-04,
+                weight_decay=self.hparams.weight_decay,
+            )
+        elif self.hparams.optimizer_name == "adamw":
+            optimizer = torch.optim.AdamW(
+                self.nn_model.parameters(),
+                lr=self.hparams.learning_rate,
+                weight_decay=self.hparams.weight_decay,
+            )
+        else:
+            raise ValueError(f"Unknown optimizer: '{self.hparams.optimizer_name}'")
 
-    print("→ joint mean:", x_mean.cpu().numpy())
-    print("→ joint std: ", x_std.cpu().numpy())
-    print("→ pose mean:", y_mean.cpu().numpy())
-    print("→ pose std: ", y_std.cpu().numpy(), "\n")
+        """
+        Create a learning rate scheduler and configure it to update every k optimization steps instead of k epochs. 
 
-    # ─── 5) Attach the SAME transforms used in training ────────────────────
-    ds = IkfLitDataset(
-        robot_name   = robot.name,
-        batch_size   = 1,
-        val_set_size = 1,
-        dataset_tags = [DATASET_TAG_NON_SELF_COLLIDING],
-    )
-    ds.prepare_data()
-    ds.setup(stage="fit")
-    solver._x_transform = ds._x_transform
-    solver._y_transform = ds._y_transform
-    solver._x_transform.mean = x_mean
-    solver._x_transform.std  = x_std
-    solver._y_transform.mean = y_mean
-    solver._y_transform.std  = y_std
+        Quick rant: updating the lr scheduler based on epochs is a pain and dumb and bad engineering practice.
+            Complaint #1: It makes the learning rate decay dependent on your dataset size. If you change your dataset 
+                all the sudden your learning processes is altered. Therefor dataset size becomes another hyperparameter,
+                which adds extra complexity into hyperparameter tuning. For example, if you change your dataset size and
+                your training improves, is that because you have more data to learn from? Or because your learning rate 
+                is decreasing at a slower rate?! 
 
-    # ─── 6) Load your Lightning checkpoint ────────────────────────────────
-    '''
-    ckpt = (
-        Path.home() / ".cache" / "ikflow" / "training_logs" /
-        "ur5e_custom--Jul.21.2025_08-43AM" /
-        "ikflow-checkpoint-epoch-epoch=199.ckpt"
-    )
-    '''
-    # 6) load checkpoint from the weights folder in your ikflow clone
-    weights_dir = Path(__file__).resolve().parent.parent  # adjust how many parents you need
-    print("Weights directory:", weights_dir)
-    ckpt = (
-        weights_dir
-        / "ikflow"  # the python package subfolder
-        / "weights"
-        / "ur5e_custom--Aug.07.2025_11-27AM"
-        / "weights-epoch=24.ckpt"
-    )
+            Complaint #2: Why do we define an epoch at all when our data is continuously being drawn uniformly at 
+                random from some distribution (D)? To be fair there is one dataset file in this project. But if I have 
+                10 million poses that are being sampled randomly then that is approximately equal to random sampling 
+                from the distribution. Its a meaningless distinction to choose a fixed number and call a set with size 
+                of that fixed number of randomly drawn samples from D an epoch. The bottom line is that what we care 
+                about in training is our generalization error. Epoch is an unneccessary construct.
+        """
+        lr_scheduler = torch.optim.lr_scheduler.StepLR(
+            optimizer, step_size=self.hparams.step_lr_every, gamma=self.hparams.gamma, verbose=False
+        )
 
-    if not ckpt.exists():
-        raise FileNotFoundError(f"{ckpt} not found")
-    print("Loading checkpoint:", ckpt.name)
-    lit = IkfLitModel.load_from_checkpoint(
-        str(ckpt),
-        ik_solver        = solver,
-        base_hparams     = h,
-        learning_rate    = 1e-4,
-        checkpoint_every = 250000,
-        log_every        = 20000,
-        gradient_clip    = 1.0,
-        gamma            = 0.9794578299341784,
-        step_lr_every    = int(2.5e6/64),
-        weight_decay     = 1.8e-05,
-        optimizer_name   = "adamw",
-        sigmoid_on_output= False,
-        strict           = True,
-    )
-    lit.to(device).eval()
-    solver._model_weights_loaded = True
-    print("Model weights loaded into IKFlowSolver.\n")
+        # See 'configure_optimizers' in these docs to see the format of this dict: https://pytorch-lightning.readthedocs.io/en/stable/common/lightning_module.html
+        lr_scheduler_config = {
+            "scheduler": lr_scheduler,
+            # The unit of the scheduler's step size, either 'step' or 'epoch'.
+            # 'epoch' updates the scheduler on epoch end whereas 'step' updates it after a optimizer update.
+            "interval": "step",
+        }
+        return [optimizer], [lr_scheduler_config]
 
-    # ─── 7) SANITY‐CHECK on the first 5 training poses (MAP only) ─────────
-    print("=== SANITY CHECK ON TRAINING ENDPOINTS (MAP) ===")
-    first5 = poses_re[:5]
-    sols_tr, perr_tr, rerr_tr, *_ = solver.generate_ik_solutions(
-        first5,
-        n                 = first5.shape[0],
-        latent_scale      = 1e-6,    # tiny >0 so we don't trip assert
-        clamp_to_joint_limits=True,
-        return_detailed   = True,
-    )
-    print(" train pos err:", perr_tr.cpu().numpy())
-    print(" train rot err:", rerr_tr.cpu().numpy(), "\n")
+    def safe_log_metrics(self, vals: Dict):
+        assert isinstance(vals, dict)
+        try:
+            self.logger.log_metrics(vals, step=self.global_step)
+        except AttributeError:
+            pass
 
-    # ─── 8) Now your real target pose ──────────────────────────────────────
-    x,y,z,qw,qx,qy,qz = -0.5430, -0.0486,  0.4806,  0.3760, -0.5168,  0.4190,  0.6450
-    target = torch.tensor([x,y,z, qw,qx,qy,qz], device=device)
-    print("Target pose (7D):", target.cpu().tolist(), "\n")
+    def ml_loss_fn(self, batch):
+        """Maximum likelihood loss"""
+        x, y = batch
+        y = y.to(DEVICE)
+        x = x.to(DEVICE)
 
-    # ─── 9) Approximate IK (MAP + small latent noise) ─────────────────────
-    N=50
-    sols, perr, rerr, jl, sc, t = solver.generate_ik_solutions(
-        target,
-        n=N,
-        latent_scale=0.01,
-        clamp_to_joint_limits=True,
-        return_detailed=True,
-    )
-    sols = sols.cpu()
-    print(f"Approximate IK (MAP+noise) in {t*1000:.1f}ms")
-    print(" pos err:", perr.cpu().numpy())
-    print(" rot err:", rerr.cpu().numpy())
-    print(" jl flags:", jl.cpu().numpy())
-    print(" sc flags:", sc.cpu().numpy(), "\n")
-    for i,q in enumerate(sols,1):
-        print(f"  Solution {i:2d}: {q.tolist()}")
-    print()
+        batch_size = y.shape[0]
+        if self.dim_tot > self.ndof:
+            pad_x = 0.001 * torch.randn((batch_size, self.dim_tot - self.ndof)).to(DEVICE)
 
-    # ───10) Exact Newton refinement ────────────────────────────────────────
-    sols_ex, valid = solver.generate_exact_ik_solutions(
-        target.expand(N,7),
-        pos_error_threshold=1e-3,
-        rot_error_threshold=1e-2,
-        repeat_counts      =(1,3,10),
-    )
-    sols_ex = sols_ex.cpu()
-    print("Exact-refined valid flags:", valid.cpu().numpy(), "\n")
-    for i,(q,ok) in enumerate(zip(sols_ex,valid.cpu()),1):
-        print(f"  [{'OK' if ok else 'BAD'}] {i:2d}: {q.tolist()}")
-    print()
+            # padding must be in (-SIGMOID_SCALING_ABS_MAX, SIGMOID_SCALING_ABS_MAX). This value will be scaled to these
+            # bounds and then passed through inverse sigmoid. If they are outside of these bounds, inverse-sigmoid will
+            # return NaNs and everything will explode. And then I will cry tears of sadness.
+            if hasattr(self.base_hparams, "sigmoid_on_output") and self.base_hparams.sigmoid_on_output:
+                eps = 1e-5
+                pad_x = torch.clamp(pad_x, -SIGMOID_SCALING_ABS_MAX + eps, SIGMOID_SCALING_ABS_MAX - eps)
 
-    # ───11) Final FK check ────────────────────────────────────────────────
-    print("=== FK of approx ===")
-    for i,(x,y,z,qw,qx,qy,qz) in enumerate(robot.forward_kinematics_klampt(sols.numpy()),1):
-        print(f"{i:2d}: x={x:.3f}, y={y:.3f}, z={z:.3f}, qw={qw:.3f}, qx={qx:.3f}, qy={qy:.3f}, qz={qz:.3f}")
-    print("\n=== FK of exact ===")
-    for i,(x,y,z,qw,qx,qy,qz) in enumerate(robot.forward_kinematics_klampt(sols_ex.numpy()),1):
-        print(f"{i:2d}: x={x:.3f}, y={y:.3f}, z={z:.3f}, qw={qw:.3f}, qx={qx:.3f}, qy={qy:.3f}, qz={qz:.3f}")
-    print()
+            x = torch.cat([x, pad_x], dim=1)
 
-if __name__ == "__main__":
-    main()
+        # Add softflow noise
+        if self.base_hparams.softflow_enabled:
+            c, v = get_softflow_noise(x, self.base_hparams.softflow_noise_scale)
+            x = x + v
+            conditional = torch.cat([y, c], dim=1)
+        else:
+            conditional = y
+
+        output, jac = self.nn_model.forward(x, c=conditional, jac=True)
+        zz = torch.sum(output**2, dim=1)
+        neg_log_likeli = 0.5 * zz - jac
+        loss = torch.mean(neg_log_likeli)
+
+        loss_is_nan = torch.isnan(loss)
+        if loss_is_nan:
+            print("loss is Nan\n output:")
+            print(output)
+
+        loss_data = {
+            "tr/output_max": torch.max(output).item(),
+            "tr/output_abs_ave": torch.mean(torch.abs(output)).item(),
+            "tr/output_ave": torch.mean(output).item(),
+            "tr/output_std": torch.std(output).item(),
+            "tr/loss_is_nan": int(loss_is_nan),
+            "tr/loss_ml": loss.item(),
+        }
+        force_log = loss_is_nan
+        return loss, loss_data, force_log
+
+    def get_lr(self) -> float:
+        """Returns the current learning rate"""
+        optimizer = self.optimizers().optimizer
+        lrs = []
+        for param_group in optimizer.param_groups:
+            lrs.append(param_group["lr"])
+        assert len(set(lrs)) == 1, f"Error: Multiple learning rates found. There should only be one. lrs: '{lrs}'"
+        return lrs[0]
+
+    def training_step(self, batch, batch_idx):
+        del batch_idx
+        t0 = time()
+        loss, loss_data, force_log = self.ml_loss_fn(batch)
+
+        if (self.global_step % self.log_every == 0 and self.global_step > 0) or force_log:
+            time_per_batch = time() - t0
+            time_per_batch = max(time_per_batch, 1e-10)
+            log_data = {
+                "tr/loss": loss.item(),
+                "tr/time_p_batch": time_per_batch,
+                "tr/batches_p_sec": 1.0 / time_per_batch,
+                "tr/learning_rate": self.get_lr(),
+            }
+            log_data.update(loss_data)
+            self.safe_log_metrics(log_data)
+
+        if torch.isnan(loss):
+            raise ValueError("loss is nan")
+
+        # The `step()` function of the Ranger optimizer doesn't follow the convention pytorch lightning expects.
+        # Because of this we manually perform the optimization step. See https://stackoverflow.com/a/73267631/5191069
+        if self.hparams.optimizer_name == "ranger":
+            optimizer = self.optimizers()
+            scheduler = self.lr_schedulers()
+
+            optimizer.zero_grad()
+            # TODO: Verify `manual_backward()` works as well.
+            # self.manual_backward(loss)
+            loss.backward()
+            optimizer.step()
+            scheduler.step()
+
+        return loss
+
+    def on_after_backward(self):
+        torch.nn.utils.clip_grad_value_(self.parameters(), self.hparams.gradient_clip)
+
+        if self.trainer.global_step % self.log_every == 0:
+            ave_grad, ave_abs_grad, max_grad = grad_stats(self.parameters())
+            self.safe_log_metrics(
+                {
+                    "tr/grad_ave": ave_grad,
+                    "tr/grad_abs_ave": ave_abs_grad,
+                    "tr/grad_max": max_grad,
+                }
+            )
+
+    def validation_step(self, batch, batch_idx) -> Dict[str, torch.Tensor]:
+        del batch_idx
+        _, y = batch
+        ee_pose_target = y[0]  # TODO: Evaluate on all poses in batch at once instead of one at a time
+
+        # Generates m=self.hparams.samples_per_pose solutions for a single pose
+        solutions, model_runtime = self.generate_ik_solutions(
+            ee_pose_target, self.hparams.samples_per_pose, return_runtime=True
+        )
+        l2_errors, ang_errors, joint_limits_exceeded, self_collisions = evaluate_solutions(
+            self.ik_solver.robot, ee_pose_target, solutions
+        )
+        solutions_clamped = self.ik_solver.robot.clamp_to_joint_limits(solutions)
+        (
+            l2_errors_clamped,
+            ang_errors_clamped,
+            joint_limits_exceeded_clamped,
+            self_collisions_clamped,
+        ) = evaluate_solutions(self.ik_solver.robot, ee_pose_target, solutions_clamped)
+        result = {
+            "model_runtime": model_runtime,
+        }
+        result["non_clamped"] = {
+            # TODO: Fix this hackiness. evaluate_solutions() should return all of one type
+            "l2_errs": torch.tensor(l2_errors, dtype=torch.float32),
+            "angular_errs": torch.tensor(ang_errors, dtype=torch.float32),
+            "joint_limits_exceeded": joint_limits_exceeded,
+            "self_collisions": self_collisions,
+        }
+        result["clamped"] = {
+            # TODO: Fix this hackiness. evaluate_solutions() should return all of one type
+            "l2_errs": torch.tensor(l2_errors_clamped, dtype=torch.float32),
+            "angular_errs": torch.tensor(ang_errors_clamped, dtype=torch.float32),
+            "joint_limits_exceeded": joint_limits_exceeded_clamped,
+            "self_collisions": self_collisions_clamped,
+        }
+        self._validation_step_outputs.append(result)
+        return result
+
+    def on_validation_epoch_end(self):
+        """ """
+        validation_step_outputs = self._validation_step_outputs
+
+        results_clamped = [result["clamped"] for result in validation_step_outputs]
+        results_non_clamped = [result["non_clamped"] for result in validation_step_outputs]
+        model_runtimes = [pred["model_runtime"] for pred in validation_step_outputs]
+        metrics = {"val/ave_model_runtime": np.mean(model_runtimes)}
+
+        def get_stats(_results):
+            n_total = len(_results) * len(_results[0]["l2_errs"])
+            l2_errs = torch.cat([pred["l2_errs"] for pred in _results])
+            max_l2_errs = [pred["l2_errs"].max().item() for pred in _results]
+            angular_errs = torch.cat([pred["angular_errs"] for pred in _results])
+            max_angular_errs = [pred["angular_errs"].max().item() for pred in _results]
+            joint_limits_exceeded = torch.cat([pred["joint_limits_exceeded"] for pred in _results])
+            self_collisions = torch.cat([pred["self_collisions"] for pred in _results])
+            return (
+                l2_errs.mean().item(),
+                l2_errs.std().item(),
+                np.mean(max_l2_errs),
+                np.std(max_l2_errs),
+                angular_errs.mean().item(),
+                angular_errs.mean().item(),
+                np.mean(max_angular_errs),
+                np.std(max_angular_errs),
+                100 * (joint_limits_exceeded.sum().item() / n_total),
+                100 * (self_collisions.sum().item() / n_total),
+            )
+
+        for prefix, results in zip(["val", "val_clamped"], [results_non_clamped, results_clamped]):
+            (
+                l2_error,
+                l2_error_std,
+                l2_ave_max_error,
+                l2_ave_max_error_std,
+                angular_error,
+                angular_error_std,
+                angular_ave_max_error,
+                angular_ave_max_error_std,
+                joint_limits_exceeded,
+                self_collisions,
+            ) = get_stats(results)
+            metrics[f"{prefix}/l2_error"] = l2_error
+            metrics[f"{prefix}/l2_error_std"] = l2_error_std
+            metrics[f"{prefix}/l2_ave_max_error"] = l2_ave_max_error
+            metrics[f"{prefix}/l2_ave_max_error_std"] = l2_ave_max_error_std
+            metrics[f"{prefix}/angular_error"] = angular_error
+            metrics[f"{prefix}/angular_error_std"] = angular_error_std
+            metrics[f"{prefix}/angular_ave_max_error"] = angular_ave_max_error
+            metrics[f"{prefix}/angular_ave_max_error_std"] = angular_ave_max_error_std
+            metrics[f"{prefix}/joint_limits_exceeded"] = joint_limits_exceeded
+            metrics[f"{prefix}/self_collisions"] = self_collisions
+
+        self.safe_log_metrics(metrics)
+
+        # B/c pytorch lightning is dumb (https://github.com/Lightning-AI/lightning/issues/12724)
+        # self.global_step converted to float because of the following warning:
+        #   "UserWarning: You called `self.log('global_step', ...)` in your `validation_epoch_end` but the value needs to be floating point. Converting it to torch.float32."
+        self.log("global_step", float(self.global_step))
+        self._validation_step_outputs = []
+
+    def generate_ik_solutions(
+        self, y: Tuple[float], m: int, return_runtime: bool = False
+    ) -> Tuple[torch.Tensor, float]:
+        """
+        Run the network in reverse to generate samples conditioned on a pose y
+                y: endpose [x, y, z, q0, q1, q2, q3]
+                m: Number of samples
+        """
+        assert len(y) == 7
+
+        # Note: No code change required here to handle using/not using softflow.
+        conditional = torch.zeros(m, self.ik_solver.dim_cond)
+        conditional[:, 0:3] = y[:3]
+        conditional[:, 3 : 3 + 4] = y[3:]
+        conditional = conditional.to(DEVICE)
+
+        shape = (m, self.dim_tot)
+        latent = draw_latent("gaussian", 1, shape, None)
+        assert latent.shape[0] == m
+        assert latent.shape[1] == self.dim_tot
+
+        t0 = time()
+        output_rev, _ = self.nn_model(latent, c=conditional, rev=True)
+        if return_runtime:
+            return output_rev[:, 0 : self.ndof], time() - t0
+        return output_rev[:, 0 : self.ndof]
