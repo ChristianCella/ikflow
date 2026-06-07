@@ -10,6 +10,10 @@ from pytorch_lightning.trainer import Trainer
 from pytorch_lightning import seed_everything
 import wandb
 
+#! Fundamental to find the correct 'ikflow' folder
+base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, base_dir)
+
 from ikflow.config import DATASET_TAG_NON_SELF_COLLIDING, ALL_DATASET_TAGS, WANDB_CACHE_DIR
 import ikflow.config as ikcfg
 from ikflow.model import IkflowModelParameters
@@ -20,12 +24,12 @@ from ikflow.training.training_utils import get_checkpoint_dir
 from ikflow.utils import boolean_string, non_private_dict, get_wandb_project
 
 # === USER CONFIGURATION ===
-ROBOT_NAME            = "ur5e_custom"
+ROBOT_NAME = "fanuc_crx_10ia_l_custom"
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/ur5e/patched_ur5e.urdf")
-DISABLE_WANDB         = True
+URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/fanuc_crx_10ia_l/patched_fanuc_crx_10ia_l.urdf")
+DISABLE_WANDB = True
 
 # Model hyperparameters
 COUPLING_LAYER        = "glow"
@@ -66,15 +70,15 @@ seed_everything(SEED, workers=True)
 
 # --- Robot setup ---
 active_joints = [
-    "shoulder_pan_joint","shoulder_lift_joint","elbow_joint",
-    "wrist_1_joint","wrist_2_joint","wrist_3_joint"
+    "J1","J2","J3",
+    "J4","J5","J6"
 ]
 robot = Robot(
     name=ROBOT_NAME,
     urdf_filepath=URDF_PATH,
     active_joints=active_joints,
-    base_link="base_link",
-    end_effector_link_name="wrist_3_link",
+    base_link="base",
+    end_effector_link_name="flange",
     ignored_collision_pairs=[],
     collision_capsules_by_link=None,
 )

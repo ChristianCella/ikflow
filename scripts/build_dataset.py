@@ -2,7 +2,13 @@ import os, sys
 from typing import List, Optional
 from time import time
 
+#! Fundamental to find the correct 'ikflow' folder
+base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+sys.path.insert(0, base_dir)
+
 from ikflow.config import DATASET_DIR, ALL_DATASET_TAGS, DATASET_TAG_NON_SELF_COLLIDING
+print(f"ikflow/config.py imported successfully. DATASET_DIR: {DATASET_DIR}")
+
 from ikflow.utils import (
     safe_mkdir,
     print_tensor_stats,
@@ -18,12 +24,11 @@ import torch
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 print(f"Base directory: {base_dir}")
 sys.path.append(base_dir)
-URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/gofa5/patched_gofa5.urdf")
+URDF_PATH = os.path.join(base_dir, "ur5e_utils_mujoco/fanuc_crx_10ia_l/fanuc_crx_10ia_l.urdf")
 os.chdir(os.path.dirname(URDF_PATH))  # <-- Add this line
-#URDF_PATH = r"C:\Users\chris\Desktop\Test\ur5e.urdf"
-TRAINING_SET_SIZE = 2_000_000
-TEST_SET_SIZE = 15_000
-ONLY_NON_SELF_COLLIDING = False
+TRAINING_SET_SIZE = 3_000_000
+TEST_SET_SIZE = 30_000
+ONLY_NON_SELF_COLLIDING = True
 # ===========================
 
 import re
@@ -41,14 +46,12 @@ def patch_urdf_mesh_paths(urdf_path: str) -> str:
 
     patched_urdf = re.sub(r'<mesh filename="([^"]+)"', replace_mesh_path, urdf_str)
 
-    patched_path = os.path.join(urdf_dir, "patched_ur5e.urdf")
+    patched_path = os.path.join(urdf_dir, "patched_fanuc_crx_10ia_l.urdf")
     with open(patched_path, "w") as f:
         f.write(patched_urdf)
 
     print(f"[INFO] Patched URDF written to: {patched_path}")
     return patched_path
-
-
 
 def print_saved_datasets_stats(tags: List[str], robots: Optional[List[Robot]] = []):
     """Print summary statistics for each dataset. Optionally print out joint limits of robots."""
@@ -178,18 +181,18 @@ if __name__ == "__main__":
     # Prepare robot
     patched_urdf_path = patch_urdf_mesh_paths(URDF_PATH)
     robot = Robot(
-        name="gofa5_custom",
+        name="fanuc_crx_10ia_l_custom",
         urdf_filepath=patched_urdf_path,
         active_joints=[
-            "joint_1",
-            "joint_2",
-            "joint_3",
-            "joint_4",
-            "joint_5",
-            "joint_6",
+            "J1",
+            "J2",
+            "J3",
+            "J4",
+            "J5",
+            "J6",
         ],
-        base_link="base_link",
-        end_effector_link_name="tool0",
+        base_link="base",
+        end_effector_link_name="flange",
         ignored_collision_pairs=[],
         collision_capsules_by_link=None,
     )

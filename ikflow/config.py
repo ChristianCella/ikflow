@@ -1,11 +1,12 @@
 """Global configuration"""
 
-import os
+import os, sys
 import torch
 
 from jrl.config import DEVICE
 
 # Expose `device` so downstream imports (e.g. in lt_data.py) work correctly
+#DEVICE = torch.device("cuda")
 device = DEVICE
 
 DEFAULT_TORCH_DTYPE = torch.float32
@@ -20,6 +21,7 @@ print(f"ikflow/config.py | Using device: '{DEVICE}'")
 
 # Base directory of this ikflow package (i.e. <repo>/ikflow/)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+print(f"The directory is: {BASE_DIR}")
 
 # Other caches (wandb, models, training logs) still use the default cache dir
 DEFAULT_DATA_DIR = os.getenv(
